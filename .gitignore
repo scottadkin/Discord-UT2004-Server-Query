@@ -1,2 +1,4 @@
 db/data.db
 config.js
+*.lnk
+node_modules
