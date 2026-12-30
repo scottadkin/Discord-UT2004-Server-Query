@@ -134,6 +134,10 @@ export default class ServerResponse{
             string = ':zzz: There are currently no players.';
         }
 
+        if(string.length > 1024){
+            string = `${string.slice(0, 1020).trimEnd()}\n...`;
+        }
+
         return string;
     }
 
@@ -224,6 +228,28 @@ export default class ServerResponse{
         }
     }
 
+    getReceivedActivePlayerCount(){
+
+        const nonTeam = this.data.players.filter((p) => p.id !== 0);
+        const hasTeams = this.data.players.some((p) => p.team === 0 || p.team === 1);
+
+        if(hasTeams){
+            return nonTeam.filter((p) => p.team !== -1).length;
+        }
+
+        return nonTeam.length;
+    }
+
+    complete(MessageEmbed, embedColor){
+
+        if(this.bGotAllData) return;
+
+        this.bGotAllData = true;
+        this.sendFullResponse(MessageEmbed, embedColor).catch((err) =>{
+            console.trace(err);
+        });
+    }
+
     async sendFullResponse(MessageEmbed, embedColor){
 
         const totalTeams = this.getTotalTeams();
@@ -232,17 +258,16 @@ export default class ServerResponse{
             this.setTeamScores();
         }
 
-
-        const flag = this.servers.getServerFlag(this.ip, this.port);
-
-        const flagString = getFlagString(flag);
-        const teamFields = this.createTeamFields(totalTeams);
-
         let address = this.ip;
 
         if(this.domain !== null){
             address = this.domain;
         }
+
+        const flag = this.servers.getServerFlag(address, this.port);
+
+        const flagString = getFlagString(flag);
+        const teamFields = this.createTeamFields(totalTeams);
 
         let description = `:wrestling: Users Online: **${this.getTotalPlayers(totalTeams)}/${this.data.maxPlayers}**
         :pushpin: Gametype: **${this.data.gametype}**
@@ -250,7 +275,7 @@ export default class ServerResponse{
 
         const response = new MessageEmbed()
         .setColor(embedColor)
-        .setTitle(`${flagString}${this.data.name}`)
+        .setTitle(`${flagString}${this.data.name || "Unknown Server"}`)
         .setDescription(description)
         .addFields(teamFields)
         .setFooter({"text": `IP: ${address}:${this.port}\n`})
@@ -271,27 +296,30 @@ export default class ServerResponse{
             
             if(editMessageId !== null){
 
-                const message = await this.channel.messages.fetch(editMessageId);
-
-                return message.edit(replyContent);
-                
-            }else{
-
-                this.channel.send(replyContent).then((msg) =>{
-
-                    this.servers.setAutoMessageId(address, this.port, msg.id);
-                    this.servers = null;
-                });
+                try{
+                    const message = await this.channel.messages.fetch(editMessageId);
+                    return await message.edit(replyContent);
+                }catch(err){
+                    if(err?.code !== 10008){
+                        throw err;
+                    }
+                }
             }
+
+            const msg = await this.channel.send(replyContent);
+            this.servers.setAutoMessageId(address, this.port, msg.id);
+            this.servers = null;
         }
 
      
     }
 
 
-    async finishedStep(MessageEmbed, embedColor){
+    async finishedStep(MessageEmbed, embedColor, packetType){
 
         if(this.type == 'basic'){
+
+            if(packetType === 'players') return;
             
             this.bGotAllData = true;
             this.bGotBasic = true;
@@ -310,26 +338,25 @@ export default class ServerResponse{
 
         }else if(this.type == 'full'){
 
-            if(!this.bGotBasic){
+            if(packetType === 'basic' || (packetType === undefined && !this.bGotBasic)){
 
                 this.bGotBasic = true;
 
-                if(this.data.currentPlayers == 0){
+            }else{
 
-                    this.bGotAllData = true;
-                    this.sendFullResponse(MessageEmbed, embedColor);
-                    
-                }
-                return;
+                this.playerPacketsReceived++;
             }
 
-            this.playerPacketsReceived++;
+            if(this.bGotBasic && !this.bGotAllData){
 
-            if(this.data.players.length >= this.data.currentPlayers - 1 || this.playerPacketsReceived >= 2){
+                if(this.data.currentPlayers === 0){
 
-                this.bGotAllData = true;
-                this.sendFullResponse(MessageEmbed, embedColor);
+                    this.complete(MessageEmbed, embedColor);
 
+                }else if(this.playerPacketsReceived >= 1 && this.getReceivedActivePlayerCount() >= this.data.currentPlayers){
+
+                    this.complete(MessageEmbed, embedColor);
+                }
             }        
         } 
     }

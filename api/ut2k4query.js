@@ -46,8 +46,12 @@ export default class UT2k4Query{
 
                     if(!this.responses[i].bGotAllData){
 
-                        if(this.responses[i].type == "full" && this.responses[i].channel !== null && !this.responses[i].bAuto){
-                            this.responses[i].channel.send(`${failIcon} Server **${this.responses[i].ip}:${this.responses[i].port}** has Timed Out :timer:.`);
+                        const r = this.responses[i];
+
+                        if(r.type == "full" && r.bGotBasic && (r.data.currentPlayers === 0 || r.playerPacketsReceived >= 1)){
+                            r.complete(EmbedBuilder, embedColor);
+                        }else if(r.type == "full" && r.channel !== null && !r.bAuto){
+                            r.channel.send(`${failIcon} Server **${r.ip}:${r.port}** has Timed Out :timer:.`);
                         }
                     }
 
@@ -112,7 +116,7 @@ export default class UT2k4Query{
 
             if(address === null) throw new Error(`Could not lookup address`);
 
-            this.responses.push(new ServerResponse(ip, port, "basic", null, address, false, this.servers));
+            this.responses.push(new ServerResponse(address, port, "basic", null, ip, false, this.servers));
             this.sendPacket(0, address, port);
 
 
@@ -163,7 +167,11 @@ export default class UT2k4Query{
 
         this.server.on('message', (message, rinfo) =>{
 
-            this.parsePacket(message, rinfo);
+            try{
+                this.parsePacket(message, rinfo);
+            }catch(err){
+                console.trace(err);
+            }
 
         });
 
@@ -185,6 +193,8 @@ export default class UT2k4Query{
 
     parsePacket(data, rinfo){
 
+        if(!Buffer.isBuffer(data) || data.length < 5) return;
+
         const byteOffset = 4;
 
         const packetType = data[4];
@@ -204,31 +214,67 @@ export default class UT2k4Query{
 
     removeColorData(byteOffset, data){
 
-        let output = "";
+        if(byteOffset >= data.length){
+            return {"string": "", "removedBytes": 0};
+        }
 
-        let i = 1 + byteOffset;
+        const b0 = data[byteOffset];
+        const bUnicode = (b0 & 0x80) !== 0;
+        let len = b0 & 0x3F;
+        let pos = byteOffset + 1;
+        let shift = 6;
 
-        for(i; i < data.length; i++){
-
-            if(data[i] === 27){
-                i += 3;        
-            }else{
-
-                //null byte means end of current string
-                if(data[i] === 0){
+        if((b0 & 0x40) !== 0){
+            while(pos < data.length){
+                const bn = data[pos++];
+                len |= (bn & 0x7F) << shift;
+                shift += 7;
+                if((bn & 0x80) === 0){
                     break;
                 }
-
-                if(data[i] >= 32 && data[i] < 127){
-                    output += String.fromCharCode(data[i]);
-                }   
             }
         }
 
-        //include the string length byte
-        i++;
+        if(len === 0){
+            return {"string": "", "removedBytes": pos - byteOffset};
+        }
 
-        return {"string": output, "removedBytes": i - byteOffset};
+        let output = "";
+
+        if(bUnicode){
+
+            const end = Math.min(pos + len * 2, data.length);
+
+            for(let i = pos; i + 1 < end; i += 2){
+
+                const code = data.readUInt16LE(i);
+
+                if(code === 27){
+                    i += 6;
+                }else if(code === 0){
+                    break;
+                }else if(code >= 32 && code !== 127){
+                    output += String.fromCharCode(code);
+                }
+            }
+
+            return {"string": output, "removedBytes": end - byteOffset};
+        }
+
+        const end = Math.min(pos + len, data.length);
+
+        for(let i = pos; i < end; i++){
+
+            if(data[i] === 27){
+                i += 3;
+            }else if(data[i] === 0){
+                break;
+            }else if(data[i] >= 32 && data[i] < 127){
+                output += String.fromCharCode(data[i]);
+            }
+        }
+
+        return {"string": output, "removedBytes": end - byteOffset};
     }
 
     parseString(byteOffset, data){
@@ -263,10 +309,9 @@ export default class UT2k4Query{
         
         byteOffset += 6;
 
-        let portByte1 = data[byteOffset].toString(16);
-        let portByte2 = data[byteOffset + 2].toString(16);
+        if(byteOffset + 8 > data.length) return;
 
-        let port = parseInt(`${portByte2}${portByte1}`,16);
+        const port = data.readUInt16LE(byteOffset);
 
         response.setValue('port', port);
         byteOffset += 8;
@@ -295,16 +340,18 @@ export default class UT2k4Query{
 
         byteOffset += gametype.removedBytes;
 
-        const currentPlayers = parseInt(data[byteOffset],10);
+        if(byteOffset + 8 > data.length) return;
+
+        const currentPlayers = data.readInt32LE(byteOffset);
         response.setValue('currentPlayers', currentPlayers);
         byteOffset += 4;
 
 
-        const maxPlayers = parseInt(data[byteOffset],10);
+        const maxPlayers = data.readInt32LE(byteOffset);
         response.setValue('maxPlayers', maxPlayers);
         byteOffset += 4;
 
-        response.finishedStep(EmbedBuilder, embedColor);
+        response.finishedStep(EmbedBuilder, embedColor, "basic");
 
     }
 
@@ -323,9 +370,10 @@ export default class UT2k4Query{
 
         let currentOption = [];
 
-        while(byteOffset <= data.length){
+        while(byteOffset < data.length){
 
            currentOption = this.getOptionValue(byteOffset, data);
+           if(currentOption.removedBytes <= 0) break;
 
            options.push({
                "option": currentOption.option,
@@ -339,23 +387,18 @@ export default class UT2k4Query{
 
     getDWord(data, startOffset){
 
-        let value = 0;
+        if(startOffset + 4 > data.length) return 0;
 
-        //console.log(`START OFFSET = ${startOffset}`);
-
-        for(let i = 0; i < 4; i++){
-            //console.log(`data[]offset = ${startOffset + i}`);
-            value += data[startOffset + i];
-        }
-
-        return value;
+        return data.readInt32LE(startOffset);
     }
 
     parsePlayer(byteOffset, data){
 
+        if(byteOffset + 4 > data.length) return null;
+
         const player = {};
 
-        player.id = data[byteOffset];
+        player.id = data.readInt32LE(byteOffset);
 
         //skip rest of player id bytes
         let removed = 4;
@@ -367,6 +410,7 @@ export default class UT2k4Query{
         byteOffset += name.removedBytes;
         removed += name.removedBytes;
 
+        if(byteOffset + 12 > data.length) return null;
   
         player.ping = this.getDWord(data, byteOffset);
         removed += 4;
@@ -409,6 +453,7 @@ export default class UT2k4Query{
         while(byteOffset < data.length){
 
             currentPlayer = this.parsePlayer(byteOffset, data);
+            if(currentPlayer === null || currentPlayer.removed <= 0) break;
             byteOffset += currentPlayer.removed;
             players.push(currentPlayer.player);
 
@@ -416,7 +461,7 @@ export default class UT2k4Query{
 
         response.setValue('players', players);
 
-        response.finishedStep(EmbedBuilder, embedColor);
+        response.finishedStep(EmbedBuilder, embedColor, "players");
 
     }
 
@@ -430,13 +475,13 @@ export default class UT2k4Query{
 
             if(r.ip == ip && r.port == port && !r.bGotAllData){
 
-                if(r.type === 'basic' && bBasic !== undefined){
+                if(bBasic === true){
 
                     if(!r.bGotBasic){
                         return r;
                     }
 
-                }else{
+                }else if(r.type === 'full'){
                     return r;
                 }           
             }
