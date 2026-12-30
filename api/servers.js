@@ -1,4 +1,4 @@
-import { failIcon, passIcon, commandPrefix, serverInfoInterval, serversPerMessage, embedColor } from "../config.js";
+import { failIcon, passIcon, commandPrefix, serverInfoInterval, serversPerMessage, embedColor, responseTimeout } from "../config.js";
 import { EmbedBuilder } from "discord.js";
 import {simpleQuery} from "./database.js";
 import { bValidAddress } from "./generic.js";
@@ -205,15 +205,20 @@ export default class Servers{
         return string;
     }
 
+
     async displayAllServers(channel, bOnlyActive){
 
         const messages = [];
+
 
         const servers = this.getAllServers();
 
         let string = ``;
         let currentServers = 0;
 
+        const now = Math.floor(Date.now() * 0.001);
+
+        
         for(let i = 0; i < servers.length; i++){
 
             if(currentServers % serversPerMessage === 0 && currentServers !== 0){
@@ -222,17 +227,17 @@ export default class Servers{
                 string = '';
             }
 
-            if(bOnlyActive){
+            const diff = now - servers[i].modified;
 
-                if(servers[i].players > 0){
-                    currentServers++;
-                    string += this.createServerString(i + 1, servers[i]);
-                }
+            if(bOnlyActive && diff > serverInfoInterval + responseTimeout) continue;
 
-            }else{
-                string += this.createServerString(i + 1, servers[i]);
-                currentServers++;
+            if(bOnlyActive && servers[i].players === 0){       
+                continue;
             }
+
+            string += this.createServerString(i + 1, servers[i]);
+            currentServers++;
+        
         }
 
         if(messages.length === 0){
