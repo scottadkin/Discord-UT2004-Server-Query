@@ -219,8 +219,8 @@ export default class ServerResponse{
         for(let i = 0; i < this.data.players.length; i++){
 
             const p = this.data.players[i];
-
             if(p.id === 0){
+                
 
                 this.data.teamScores.push({"name": p.name, "score": p.score});
                 continue;

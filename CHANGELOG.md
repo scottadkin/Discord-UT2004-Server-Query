@@ -1,5 +1,9 @@
 # Change Log
 
+## 2.7.1
+- Fixed players' assigned team.
+- Fixed team scores being listed with player scores.
+
 ## 2.7
 - Updated Packages.
 - Enable SQLite WAL journal mode.

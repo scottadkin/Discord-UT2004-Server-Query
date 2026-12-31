@@ -392,6 +392,7 @@ export default class UT2k4Query{
         return data.readInt32LE(startOffset);
     }
 
+
     parsePlayer(byteOffset, data){
 
         if(byteOffset + 4 > data.length) return null;
@@ -420,7 +421,7 @@ export default class UT2k4Query{
         removed += 4;
         byteOffset += 4;
 
-        player.team = this.getDWord(data, byteOffset);
+        player.team = data[byteOffset + 3];
         byteOffset += 4;
         removed += 4;
 
